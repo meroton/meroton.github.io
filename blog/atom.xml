@@ -2,10 +2,119 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
     <id>https://meroton.github.io/blog/</id>
     <title/>
-    <updated>2026-09-28T00:00:00.000Z</updated>
+    <updated>2026-11-12T00:00:00.000Z</updated>
     <generator>https://github.com/jpmonette/feed</generator>
     <link rel="alternate" href="https://meroton.github.io/blog/"/>
     <icon>https://meroton.github.io/img/favicon.svg</icon>
+    <entry>
+        <title type="html"><![CDATA[FUSE Worker Guidance]]></title>
+        <id>https://meroton.github.io/blog/fuse-guidance/</id>
+        <link href="https://meroton.github.io/blog/fuse-guidance/"/>
+        <updated>2026-11-12T00:00:00.000Z</updated>
+        <summary type="html"><![CDATA[Buildbarn supports a lot of different ways of setting up your build]]></summary>
+        <content type="html"><![CDATA[<p>Buildbarn supports a lot of different ways of setting up your build
+environment, with virtual file systems, inside of containers, running on
+bare-metal, etc. As a consequence it might be a bit difficult to
+understand when you should use which settings.</p>
+<p>In this article I'm giving some general guidance for how to configure
+FUSE-based workers in a Linux container-based environment (such as
+Kubernetes). This might not cover your exact environment, but some of
+the advice generalizes to other scenarios as well.</p>
+<h1>Worker/runner setup</h1>
+<p>The first thing to understand is the worker/runner separation. The
+worker is a process which is responsible for setting up build
+directories for actions and has all the communication setup required to
+talk with the scheduler and storage, while the runner is responsible for
+actually executing the actions and reporting back their results to the
+worker. As the worker keeps track of cached inputs, directories, etc.
+you want to set up your build system such that you have one worker per
+node, but multiple runners for that worker. Each runner should have its
+own container, its own independent resource requests and limits, and
+ideally be pinned to its own cpuset.</p>
+<p>This greatly reduces your actions' ability to interfere with each other.
+Without this resource-level separation, different actions share the same
+pool of resources and unlucky actions may be starved out by neighbouring
+actions.</p>
+<h1>Content Addressable Storage configuration</h1>
+<p>The Chunk Storage (CS) of the Content Addressable Storage (CAS) contains
+the content of the files. In a virtual file system where the content is
+fetched on demand, it's important that this gets cached properly.
+Failure to configure this causes the worker to perform a network request
+to storage every time the worker needs to read from the file system.
+While this works, it has unacceptable performance characteristics.</p>
+<p>There are multiple layers of caches that can be configured here.</p>
+<h2 class="anchor anchorWithStickyNavbar_LWe7" id="local-readcaching-copy-of-the-chunk-storage-itself">Local readCaching copy of the Chunk Storage itself<a href="https://meroton.github.io/blog/fuse-guidance/#local-readcaching-copy-of-the-chunk-storage-itself" class="hash-link" aria-label="Direct link to Local readCaching copy of the Chunk Storage itself" title="Direct link to Local readCaching copy of the Chunk Storage itself">​</a></h2>
+<p>Have a local on-disk copy of the CS that can be used to prevent us from
+downloading the same chunk over and over again. While this could
+technically be added for the Chunk Mapping Storage (CMS), this isn't
+recommended as the CMS is far smaller and can be kept in its parsed form
+in memory instead.</p>
+<div class="language-jsonnet codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-jsonnet codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:#393A34"><span class="token plain">contentAddressableStorage: {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    chunkStorage: {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        readCaching: {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">            slow: upstreamChunkStorage,</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">            fast: {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">                'local': {...}</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">            },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">            replicator: { deduplicating: { 'local': {} } },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        ...</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    ...</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">}</span><br></span></code></pre></div></div>
+<h2 class="anchor anchorWithStickyNavbar_LWe7" id="in-memory-caches-of-parsed-objects">In-memory caches of parsed objects<a href="https://meroton.github.io/blog/fuse-guidance/#in-memory-caches-of-parsed-objects" class="hash-link" aria-label="Direct link to In-memory caches of parsed objects" title="Direct link to In-memory caches of parsed objects">​</a></h2>
+<p>The CAS offers caching configuration for three objects that are
+referenced often by runners.</p>
+<p>The <code>chunkCache</code> stores the integrity-verified and decoded content of
+the chunks. Chunks can be fairly big so this cache should be sized to
+fit your hot set. A reasonable value would be something akin to the
+equivalent of 10% ram.</p>
+<p>The <code>chunkMappingCache</code> stores the parsed chunk mapping with
+precalculated cumulative offsets for binary searching positions from
+chunk mappings. Chunk mappings are fairly small (typically &lt; 2 KiB but
+may be megabytes for very large files) and among the files of an action
+most of them will not have a chunk mapping (single chunk files). A
+reasonable value would be 1000 entries per runner. This would correspond
+to allowing each runner to read up to 1000 large files.</p>
+<p>The <code>cdcParameterCache</code> is a cache for upstream CDC parameters. It needs
+an entry per upstream instance name in use, so it can be positively
+tiny. It prevents each interaction with a digest from having to look up
+its CDC parameters remotely.</p>
+<p>Additionally, the worker itself defines a directory cache, which is an
+in-memory cache of parsed directory objects. This is also important as
+parsing a proto message to a directory object is a heavy operation to
+perform whenever interacting with a directory.</p>
+<h1>Build Directories</h1>
+<p>The worker is configured with build directories. This configuration
+tells the worker how to produce the build directories for actions. As
+we're using a virtual file system we have the opportunity here to create
+one build directory per runner at no appreciable cost. Mount only the
+specific build directory belonging to the specific runner.</p>
+<p>This further increases isolation as parallel actions are no longer able
+to interfere with each other's build directories and also allows the
+kernel to treat each build directory as its own resource.</p>
+<div class="language-jsonnet codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-jsonnet codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:#393A34"><span class="token plain"># an array, use one per runner</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">buildDirectories: [</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        virtual: { ... },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        # also an array, use a single runner with concurrency 1</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        runners: [{ concurrency: 1, ... }],</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    },</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    ...</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">],</span><br></span></code></pre></div></div>
+<h1>Tune the kernel parameters for the FUSE mount</h1>
+<p>The kernel has several parameters for how it should treat a FUSE file
+system. Relying on the kernel defaults may give suboptimal results. The
+above setup does significantly increase the throughput by making a
+directory per runner, but especially for large runners you may want to
+tune the following:</p>
+<h2 class="anchor anchorWithStickyNavbar_LWe7" id="linux_backing_dev_info_tunables">linux_backing_dev_info_tunables<a href="https://meroton.github.io/blog/fuse-guidance/#linux_backing_dev_info_tunables" class="hash-link" aria-label="Direct link to linux_backing_dev_info_tunables" title="Direct link to linux_backing_dev_info_tunables">​</a></h2>
+<p>Controls allowances of the FUSE file system. See <a href="https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-class-bdi" target="_blank" rel="noopener noreferrer">kernel
+documentation</a>
+and <a href="https://github.com/buildbarn/bb-remote-execution/blob/49629d9dd499847bc84aa726ed82e2d7422e1de5/pkg/proto/configuration/filesystem/virtual/virtual.proto#L155" target="_blank" rel="noopener noreferrer">Buildbarn
+documentation</a></p>
+<p>Recommended values are:</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:#393A34"><span class="token plain">{</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    ...</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    linuxBackingDevInfoTunables: {</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        "max_ratio": "10",</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">        "strict_limit": "0"</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    }</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">}</span><br></span></code></pre></div></div>
+<p>Which increases the FUSE mount's quota of the kernel write-back cache.</p>
+<p>NOTE: To configure this in many Kubernetes environments you must mount
+<code>/sys</code> into the worker pod using a <code>hostPath</code> volume, as Kubernetes may
+make the <code>/sys</code> file system read-only depending on which sidecars your
+pod has.</p>
+<h2 class="anchor anchorWithStickyNavbar_LWe7" id="maximum-background-tasks">Maximum background tasks<a href="https://meroton.github.io/blog/fuse-guidance/#maximum-background-tasks" class="hash-link" aria-label="Direct link to Maximum background tasks" title="Direct link to Maximum background tasks">​</a></h2>
+<p>The default maximum number of background tasks is 12. These requests are
+typically page-cache readahead and asynchronous writebacks. As soon as
+you have 12 or more concurrent requests of this type to the file system,
+the kernel will start to block background requests to keep the file
+system responsive.</p>
+<p>Additionally, when the queue is above 3/4 of this value, the kernel will
+mark the BDI as congested, which throttles other asynchronous requests.</p>
+<p>Increase this to a more reasonable value, such as 128 per runner vCPU.</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:#393A34"><span class="token plain">{</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    ...</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">    maximumBackgroundTasks: 128*cpus_per_runner</span><br></span><span class="token-line" style="color:#393A34"><span class="token plain">}</span><br></span></code></pre></div></div>]]></content>
+        <author>
+            <name>Benjamin Ingberg</name>
+        </author>
+        <category label="buildbarn" term="buildbarn"/>
+    </entry>
     <entry>
         <title type="html"><![CDATA[Updates to Buildbarn deployment repo as of September 2026]]></title>
         <id>https://meroton.github.io/blog/bb-deployments-updates-2026-09/</id>
@@ -1365,23 +1474,5 @@ If you need a scalable solution contact us for setting up a custom Buildbarn env
         <category label="cloud" term="cloud"/>
         <category label="free tier" term="free tier"/>
         <category label="starter tier" term="starter tier"/>
-    </entry>
-    <entry>
-        <title type="html"><![CDATA[Tips, Tricks & Non-Deterministic Builds]]></title>
-        <id>https://meroton.github.io/blog/tips-trix-and-nondeterminism/</id>
-        <link href="https://meroton.github.io/blog/tips-trix-and-nondeterminism/"/>
-        <updated>2022-08-28T00:00:00.000Z</updated>
-        <summary type="html"><![CDATA[When you have a remote build and cache cluster it can sometimes be hard to track down what exactly is using all of your building resources. To help with this we have started a tips and trix section in the documentation where we will share methods we use to debug and resolve slow builds.]]></summary>
-        <content type="html"><![CDATA[<p>When you have a remote build and cache cluster it can sometimes be hard to track down what exactly is using all of your building resources. To help with this we have started a tips and trix section in the documentation where we will share methods we use to debug and resolve slow builds.</p>
-<p>The first section is about build non-determinism. Ideally your build actions should produce the same output when run with the same input, in practice this is sometimes not the case. If you are lucky a non-deterministic action won't be noticed since the inputs for the non-deterministic action is unchanged it won't be rebuilt.</p>
-<p>If you're not so lucky the non-determinism stems from a bug in the implementation and you should definitely pay attention to them. But how do you know which if any actions are non-deterministic?</p>
-<p>This is not trivial but we have added <a href="https://meroton.github.io/docs/tips/non-deterministic-builds/">a server side feature</a> which allows detection of non-determinism with virtually no effort on your part.</p>
-<p>Once activated it reruns a configured fraction of your actions and automatically flags them if they produce different outputs. The scheduling is done outside of your bazel invocation so your build throughput will be unaffected at the cost of an increase in the number of resources consumed. We suggest 1% which will only increase your resource use by a trivial amount but you could of course set it to 100% which would double the cost of your builds.</p>]]></content>
-        <author>
-            <name>Benjamin Ingberg</name>
-        </author>
-        <category label="meroton" term="meroton"/>
-        <category label="bazel" term="bazel"/>
-        <category label="optimizing" term="optimizing"/>
     </entry>
 </feed>
