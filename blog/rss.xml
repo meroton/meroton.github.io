@@ -1261,9 +1261,7 @@ used for running GitHub Actions locally under Ubuntu 22.04.</p>
 have now got <a href="https://github.com/buildbarn/bb-deployments/tree/ce123473f27290648d1e56f7072468eb6b67fefb/tools" target="_blank" rel="noopener noreferrer">tests scripts</a>
 that builds and tests <code>@abseil-hello//:hello_test</code> remotely, shuts down and then checks for 100% cache hit after restart.
 Another CI test is checking for minimal differences between the Docker Compose deployment and
-the <a href="https://github.com/buildbarn/bb-deployments/tree/ce123473f27290648d1e56f7072468eb6b67fefb/kubernetes" target="_blank" rel="noopener noreferrer">Kubernetes deployment</a>.</p>
-<p>If there are any other changes you feel deserve a mention
-feel free to submit a pull request at github using the link below.</p>]]></content:encoded>
+the <a href="https://github.com/buildbarn/bb-deployments/tree/ce123473f27290648d1e56f7072468eb6b67fefb/kubernetes" target="_blank" rel="noopener noreferrer">Kubernetes deployment</a>.</p>]]></content:encoded>
             <category>release</category>
             <category>buildbarn</category>
         </item>
